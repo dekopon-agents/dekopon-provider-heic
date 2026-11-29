@@ -106,6 +106,7 @@ async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_bu
     let dir = tempfile::tempdir().unwrap();
     let limits = BrokerHostLimits {
         fuel: 24_000_000_000,
+        max_timeout: std::time::Duration::from_secs(300),
         ..Default::default()
     };
     let mut options = BrokerHostOptions {
@@ -143,6 +144,7 @@ async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_bu
             "fixture".parse().unwrap(),
             "a".repeat(64),
             ExecutionConstraints {
+                timeout_ms: 60_000,
                 asset: Some(AssetConstraints {
                     attach: true,
                     ..Default::default()
