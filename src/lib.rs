@@ -180,7 +180,18 @@ fn convert_with(input: Input, assets: &impl AssetAccess) -> Result<Value, HeicEr
         ));
     }
     let png = input.format == OutputFormat::Png || info.has_alpha;
-    let image = decode::photo(&bytes, &info, png)?;
+    let max_edge = if !png {
+        MAX_OUTPUT_EDGE
+    } else if input.format == OutputFormat::Png
+        && bytes.len() <= 512 * 1024
+        && info.coded_width.max(info.coded_height) <= 4096
+        && info.width.max(info.height) <= 4096
+    {
+        4096
+    } else {
+        2560
+    };
+    let image = decode::photo(&bytes, &info, png, max_edge)?;
     let (image, output) = encode(image, png)?;
     let (format, content_type) = if png {
         ("png", "image/png")

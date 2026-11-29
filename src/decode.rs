@@ -2,18 +2,23 @@ use heic_rs::context::Context;
 use heic_rs::hevc::{self, ChromaFormat, Frame};
 use heic_rs::{Image, ImageInfo, Mirror, PixelLayout, Rotation, Transform, color, transform};
 
-use crate::{HeicError, MAX_OUTPUT_EDGE, dimensions, error};
+use crate::{HeicError, dimensions, error};
 
 const MAX_TILE_EDGE: u32 = 2048;
 
-pub(super) fn photo(bytes: &[u8], info: &ImageInfo, png: bool) -> Result<Image, HeicError> {
+pub(super) fn photo(
+    bytes: &[u8],
+    info: &ImageInfo,
+    png: bool,
+    max_edge: u32,
+) -> Result<Image, HeicError> {
     let ctx = Context::open(bytes).map_err(invalid)?;
     let id = info.primary_item;
     let properties = ctx.props(id).map_err(invalid)?;
     let view = View::new(info.coded_width, info.coded_height, &properties.transforms)?;
     let (width, height) = view.size();
     let edge = width.max(height);
-    let step = edge.min(if png { 2560 } else { MAX_OUTPUT_EDGE });
+    let step = edge.min(max_edge);
     let (width_out, height_out) = ((width * step / edge).max(1), (height * step / edge).max(1));
     let x = samples(view.left, width, width_out);
     let y = samples(view.top, height, height_out);
@@ -33,7 +38,7 @@ pub(super) fn photo(bytes: &[u8], info: &ImageInfo, png: bool) -> Result<Image, 
         alpha.as_ref(),
         properties.nclx.unwrap_or_default(),
         layout,
-        u64::from(MAX_OUTPUT_EDGE).pow(2),
+        u64::from(max_edge).pow(2),
         Some(1),
     )
     .map_err(invalid)?;
@@ -176,6 +181,7 @@ fn sample_item(
     if tw == 0
         || th == 0
         || tw.max(th) > MAX_TILE_EDGE
+        || (grid.output_width, grid.output_height) != size
         || grid.output_width.div_ceil(tw) != grid.columns
         || grid.output_height.div_ceil(th) != grid.rows
     {

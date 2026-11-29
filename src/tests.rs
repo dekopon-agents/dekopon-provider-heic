@@ -283,6 +283,21 @@ fn a_tiled_main10_48_megapixel_photo_is_downsampled_for_editing() {
     assert_eq!(result["assetNote"]["contentType"], "image/jpeg");
     assert!(f.output.borrow().len() < MAX_OUTPUT_BYTES);
 }
+
+#[test]
+fn rejects_a_grid_whose_payload_disagrees_with_the_declared_size() {
+    let mut photo = include_bytes!("../tests/fixtures/gradient-48mp.heic").to_vec();
+    let size = b"ispe\0\0\0\0\0\0\x1f\x80\0\0\x17\xa0";
+    let ispe = photo
+        .windows(size.len())
+        .position(|window| window == size)
+        .unwrap();
+    photo[ispe + 11] -= 1;
+    let fake = Fake::new(&photo);
+    assert_eq!(invoke(&fake).unwrap_err().code, "invalid-heic");
+    assert!(fake.output.borrow().is_empty());
+}
+
 #[test]
 fn bounded_output_and_manifest_contract() {
     let mut w = BoundedOutput(vec![0; MAX_OUTPUT_BYTES - 1]);

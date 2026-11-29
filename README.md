@@ -22,7 +22,7 @@ The attach handle has no conversation ID yet. The gateway numbers it and appends
 ## Bounds and decoder safety
 
 - HEIC/HEIF still input up to 8 MiB decoded, 8192 pixels per edge, and 48 Mi pixels.
-- Output up to 3072 pixels per edge for JPEG, 2560 for PNG, and 8 MiB encoded. An oversized encoding triggers another size reduction within the invocation.
+- Output up to 3072 pixels per edge for JPEG, 2560 for PNG, and 8 MiB encoded. The default PNG path preserves dimensions for legacy inputs up to 512 KiB and 4096 pixels per edge when they fit the output budget. An oversized encoding triggers another size reduction within the invocation.
 - Applies HEIF crop, rotation, and mirroring. Encodes the SDR image and preserves alpha with PNG.
 
 Host isolation is mandatory for untrusted photos. The Wasm memory, fuel, and deadline limits can refuse a file within the input ceilings. The decoder handles 8-bit and Main10 HEVC stills and excludes image sequences, AVIF, and ProRAW. HDR gain maps, ICC transforms, and EXIF-only orientation are outside the conversion contract.
@@ -60,6 +60,6 @@ cargo clippy --locked --package dekopon-heic-provider --lib --target wasm32-unkn
 DEKOPON_PROVIDER_COMPONENT="$PWD/heic-provider.wasm" cargo test --locked
 ```
 
-Component ABI is wasm32-unknown-unknown (not WASI), with only `dekopon:asset/asset@0.1.0` and `dekopon:stdio/streams@0.1.0` imports and the provider 0.4 describe/invoke/run-command exports. SDK/testkit are crates.io `=0.36.0`. CI/release uses provider-workflows at its effective `main` revision.
+Component ABI is wasm32-unknown-unknown with Wasm SIMD128, `dekopon:asset/asset@0.1.0` and `dekopon:stdio/streams@0.1.0` imports, and the provider 0.4 describe/invoke/run-command exports. SDK/testkit are crates.io `=0.36.0`. CI/release uses provider-workflows at its effective `main` revision.
 
 Native tests cover bounds, original PNG output, and auto JPEG output. The component tests exercise a broker-authorized 48 MP Main10 tile conversion and descriptor admission. Fixture provenance is in `tests/fixtures/README.md`.
