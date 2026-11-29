@@ -1,7 +1,8 @@
 //! Bounded HEIC conversion through broker-owned assets. Host isolation is mandatory for decoding.
 mod assets;
+mod decode;
 use assets::{AssetAccess, Host};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use dekopon_provider_sdk::asset::Encoding;
 use dekopon_provider_sdk::provider::{
     Assets, Capability, Code, Failure, Proposal, Provider, Stdout, Usage,
@@ -12,20 +13,40 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fmt, io::Write};
 
-const MAX_INPUT_BYTES: usize = 524_288;
+const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SOURCE: usize = 31;
-const MAX_DIMENSION: u32 = 4096;
-const MAX_PIXELS: u64 = 16_777_216;
+const MAX_DIMENSION: u32 = 8192;
+const MAX_PIXELS: u64 = 48 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_OUTPUT_EDGE: u32 = 3072;
+
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize, ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+enum OutputFormat {
+    #[default]
+    Png,
+    Auto,
+}
+
+impl OutputFormat {
+    fn is_png(&self) -> bool {
+        *self == Self::Png
+    }
+}
 
 #[derive(Parser)]
 #[command(
     name = "heic",
     version,
-    about = "HEIC asset to PNG: 512 KiB input, 8 MiB output, 4096x4096, 16777216 pixels",
+    about = "Convert a HEIC still photo to an image asset, up to 8 MiB input and 48 Mi pixels",
     after_help = "Host resource limits may refuse smaller images. Attaches a reusable asset; use asset send to deliver it."
 )]
 pub struct HeicArgs {
+    /// Select JPEG for opaque photos and PNG when alpha is present.
+    #[arg(long, value_enum, default_value = "png")]
+    format: OutputFormat,
     /// A positional `chat-asset:<N>` reference, not a URL or path
     #[arg(value_name = "SOURCE")]
     source: Option<String>,
@@ -34,9 +55,11 @@ pub struct HeicArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
-    /// `chat-asset:<N>`; at most 512 KiB decoded HEIC input
+    /// `chat-asset:<N>`; at most 8 MiB decoded HEIC input
     #[schemars(length(min = 12, max = 31), regex(pattern = "^chat-asset:[0-9]+$"))]
     source: String,
+    #[serde(default, skip_serializing_if = "OutputFormat::is_png")]
+    format: OutputFormat,
 }
 
 #[derive(Debug)]
@@ -79,7 +102,7 @@ pub struct Convert;
 impl Provider for HeicProvider {
     const ID: &'static str = "heic";
     const COMMAND_WORDS: &'static [&'static str] = &["heic"];
-    const DESCRIPTION: &'static str = "Experimental bounded HEIC asset to reusable PNG asset";
+    const DESCRIPTION: &'static str = "Convert HEIC photos to reusable JPEG or PNG assets";
     type Args = HeicArgs;
     type Capabilities = (Convert,);
     fn propose(args: Self::Args, stdin_piped: bool) -> Result<Proposal<Self>, Usage> {
@@ -92,13 +115,17 @@ impl Provider for HeicProvider {
             .source
             .ok_or_else(|| Usage::new("supply one positional chat-asset:<N> reference"))?;
         reference(&source).map_err(|_| Usage::new("source must be chat-asset:<N>"))?;
-        Ok(Proposal::to::<Convert>(Input { source }))
+        Ok(Proposal::to::<Convert>(Input {
+            source,
+            format: args.format,
+        }))
     }
 }
 impl Capability for Convert {
     type Provider = HeicProvider;
     const NAME: &'static str = "convert";
-    const DESCRIPTION: &'static str = "Decode at most 512 KiB HEIC, 4096x4096 / 16777216 pixels, into at most 8 MiB PNG. Host resource limits may refuse smaller images. Attaches without sending.";
+    const DESCRIPTION: &'static str =
+        "Convert up to 8 MiB HEIC to a JPEG or PNG attachment, up to 3072 pixels on its long edge.";
     const EFFECT: EffectKind = EffectKind::LocalWrite;
     const RISK: RiskLevel = RiskLevel::Low;
     type Input = Input;
@@ -126,12 +153,12 @@ fn convert_with(input: Input, assets: &impl AssetAccess) -> Result<Value, HeicEr
     if info.stored_bytes.is_none_or(|n| n > stored_limit as u64) {
         return Err(error(
             "input-limit",
-            "HEIC requires a known length within the 512 KiB decoded ceiling",
+            "HEIC requires a known length within the 8 MiB decoded ceiling",
         ));
     }
     let bytes = assets.read_all(&handle)?;
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(error("input-limit", "decoded HEIC exceeds 512 KiB"));
+        return Err(error("input-limit", "HEIC input exceeds 8 MiB"));
     }
     if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
         return Err(error(
@@ -143,45 +170,69 @@ fn convert_with(input: Input, assets: &impl AssetAccess) -> Result<Value, HeicEr
         .map_err(|_| error("invalid-heic", "HEIC metadata is invalid or unsupported"))?;
     dimensions(info.coded_width, info.coded_height)?;
     dimensions(info.width, info.height)?;
-    let image = heic_rs::decode(
-        &bytes,
-        &heic_rs::DecodeOptions {
-            layout: heic_rs::PixelLayout::Rgba8,
-            max_pixels: Some(MAX_PIXELS),
-            strict: true,
-            threads: Some(1),
-            ..Default::default()
-        },
-    )
-    .map_err(|_| {
-        error(
-            "decode-failed",
-            "HEIC decoding failed or uses an unsupported feature",
-        )
-    })?;
-    dimensions(image.width, image.height)?;
-    let mut output = BoundedOutput(Vec::new());
-    {
-        let mut encoder = png::Encoder::new(&mut output, image.width, image.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|_| error("encode-failed", "PNG encoding failed"))?;
-        writer
-            .write_image_data(&image.data)
-            .map_err(|_| error("output-limit", "PNG encoding failed or exceeds 8 MiB"))?;
-        writer
-            .finish()
-            .map_err(|_| error("output-limit", "PNG encoding failed or exceeds 8 MiB"))?;
+    if matches!(
+        info.brand,
+        heic_rs::Brand::Hevc | heic_rs::Brand::Msf1 | heic_rs::Brand::Avif
+    ) {
+        return Err(error(
+            "unsupported-heic",
+            "only HEVC still photos are supported",
+        ));
     }
-    let writer = assets.allocate("image/png", Encoding::Identity)?;
-    assets.write_all(&writer, &output.0)?;
+    let png = input.format == OutputFormat::Png || info.has_alpha;
+    let image = decode::photo(&bytes, &info, png)?;
+    let (image, output) = encode(image, png)?;
+    let (format, content_type) = if png {
+        ("png", "image/png")
+    } else {
+        ("jpeg", "image/jpeg")
+    };
+    let writer = assets.allocate(content_type, Encoding::Identity)?;
+    assets.write_all(&writer, &output)?;
     let attached = assets.attach(writer)?;
     Ok(
-        json!({"format":"png","width":image.width,"height":image.height,"bytes":output.0.len(),
+        json!({"format":format,"width":image.width,"height":image.height,"bytes":output.len(),
         "assetNote":{"id":attached.id,"contentType":attached.content_type,"bytes":attached.stored_bytes}}),
     )
+}
+
+fn encode(mut image: heic_rs::Image, png: bool) -> Result<(heic_rs::Image, Vec<u8>), HeicError> {
+    loop {
+        let output = if png {
+            let mut output = BoundedOutput(Vec::new());
+            encode_png(&image, &mut output).map(|()| output.0)
+        } else {
+            oxideav_mjpeg::encoder::encode_jpeg_rgb24(
+                image.width,
+                image.height,
+                &image.data,
+                image.width as usize * 3,
+                88,
+            )
+            .map_err(|_| ())
+        };
+        if let Ok(output) = output
+            && output.len() <= MAX_OUTPUT_BYTES
+        {
+            return Ok((image, output));
+        }
+        if image.width.max(image.height) <= 768 {
+            return Err(error(
+                "encode-failed",
+                "could not encode the converted image",
+            ));
+        }
+        image = decode::reduce(image, 3, 4);
+    }
+}
+
+fn encode_png(image: &heic_rs::Image, out: &mut BoundedOutput) -> Result<(), ()> {
+    let mut encoder = png::Encoder::new(out, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|_| ())?;
+    writer.write_image_data(&image.data).map_err(|_| ())?;
+    writer.finish().map_err(|_| ())
 }
 fn dimensions(width: u32, height: u32) -> Result<(), HeicError> {
     if width == 0
@@ -192,7 +243,7 @@ fn dimensions(width: u32, height: u32) -> Result<(), HeicError> {
     {
         return Err(error(
             "dimension-limit",
-            "coded and displayed dimensions must be 1..4096 with at most 16777216 pixels",
+            "coded and displayed dimensions must be 1..8192 with at most 48 Mi pixels",
         ));
     }
     Ok(())

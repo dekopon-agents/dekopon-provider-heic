@@ -7,6 +7,7 @@ struct Fake {
     bytes: Vec<u8>,
     info: Info,
     output: RefCell<Vec<u8>>,
+    output_type: RefCell<String>,
     calls: RefCell<Vec<&'static str>>,
     fail: Option<&'static str>,
 }
@@ -24,6 +25,7 @@ impl Fake {
                 sent: false,
             },
             output: RefCell::new(vec![]),
+            output_type: RefCell::new(String::new()),
             calls: RefCell::new(vec![]),
             fail: None,
         }
@@ -52,7 +54,7 @@ impl AssetAccess for Fake {
         Ok(self.bytes.clone())
     }
     fn allocate(&self, ty: &str, encoding: Encoding) -> Result<(), HeicError> {
-        assert_eq!(ty, "image/png");
+        self.output_type.replace(ty.into());
         assert!(matches!(encoding, Encoding::Identity));
         self.call("allocate")
     }
@@ -65,7 +67,7 @@ impl AssetAccess for Fake {
         self.call("attach")?;
         Ok(Info {
             id: None,
-            content_type: "image/png".into(),
+            content_type: self.output_type.borrow().clone(),
             encoding: Encoding::Identity,
             stored_bytes: Some(self.output.borrow().len() as u64),
             origin: "provider:heic.convert".into(),
@@ -77,6 +79,7 @@ fn invoke(f: &Fake) -> Result<Value, HeicError> {
     convert_with(
         Input {
             source: "chat-asset:1".into(),
+            format: OutputFormat::Png,
         },
         f,
     )
@@ -223,7 +226,7 @@ fn invalid_truncated_and_oversized_dimensions_refuse_before_allocation() {
         assert!(invoke(&f).is_err());
         assert!(!f.calls.borrow().contains(&"allocate"));
     }
-    for (width, height) in [(4097_u32, 64_u32), (64, 4097), (u32::MAX, u32::MAX)] {
+    for (width, height) in [(8193_u32, 64_u32), (64, 8193), (u32::MAX, u32::MAX)] {
         let mut bytes = bytes.to_vec();
         let ispe = bytes.windows(4).position(|b| b == b"ispe").unwrap();
         bytes[ispe + 8..ispe + 12].copy_from_slice(&width.to_be_bytes());
@@ -231,12 +234,54 @@ fn invalid_truncated_and_oversized_dimensions_refuse_before_allocation() {
         let f = Fake::new(&bytes);
         assert!(format!("{:?}", invoke(&f).unwrap_err()).contains("dimension-limit"));
     }
-    for (w, h) in [(1, 1), (1352, 2185), (4096, 4096)] {
+    for (w, h) in [(1, 1), (1352, 2185), (4032, 3024), (8064, 6048)] {
         assert!(dimensions(w, h).is_ok());
     }
-    for (w, h) in [(0, 1), (1, 0), (4097, 1), (1, 4097), (u32::MAX, u32::MAX)] {
+    for (w, h) in [(0, 1), (1, 0), (8193, 1), (1, 8193), (8192, 8192)] {
         assert!(dimensions(w, h).is_err());
     }
+}
+
+#[test]
+fn auto_attaches_an_editor_compatible_jpeg_for_an_opaque_photo() {
+    let f = Fake::new(include_bytes!("../tests/fixtures/flat-64.heic"));
+    let result = checked(json!({"source": "chat-asset:1", "format":"auto"}), &f).unwrap();
+    assert_eq!(result["format"], "jpeg");
+    assert_eq!(result["assetNote"]["contentType"], "image/jpeg");
+    let output = f.output.borrow();
+    let pixels = oxideav_mjpeg::decode(&output).unwrap();
+    assert_eq!((pixels.width, pixels.height), (64, 64));
+    assert!(f.output.borrow().starts_with(&[0xff, 0xd8, 0xff]));
+}
+
+#[test]
+fn auto_uses_png_and_preserves_the_alpha_plane() {
+    let f = Fake::new(include_bytes!("../tests/fixtures/alpha-64.heic"));
+    let result = checked(json!({"source":"chat-asset:1","format":"auto"}), &f).unwrap();
+    assert_eq!(result["assetNote"]["contentType"], "image/png");
+    let data = f.output.borrow();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(data.as_slice()))
+        .read_info()
+        .unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut rgba).unwrap();
+    assert!(rgba[3] <= 8);
+    assert!(rgba[(32 * 64 + 16) * 4 + 3] >= 247);
+}
+
+#[test]
+fn a_tiled_main10_48_megapixel_photo_is_downsampled_for_editing() {
+    let photo = include_bytes!("../tests/fixtures/gradient-48mp.heic");
+    let info = heic_rs::probe(photo).unwrap();
+    assert!(info.is_grid);
+    assert_eq!(info.bit_depth, 10);
+    assert_eq!((info.width, info.height), (8064, 6048));
+    let f = Fake::new(photo);
+    let result = checked(json!({"source":"chat-asset:1","format":"auto"}), &f).unwrap();
+    assert_eq!(result["width"], 3072);
+    assert_eq!(result["height"], 2304);
+    assert_eq!(result["assetNote"]["contentType"], "image/jpeg");
+    assert!(f.output.borrow().len() < MAX_OUTPUT_BYTES);
 }
 #[test]
 fn bounded_output_and_manifest_contract() {

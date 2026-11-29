@@ -1,16 +1,17 @@
-# HEIC provider 0.3.1 — experimental bounded conversion
+# HEIC provider
 
-`heic.convert` reads a broker-owned HEIC asset and attaches a reusable RGBA8 PNG asset. Command word `heic`; effect **local-write**, risk **Low**. Uses Dekopon SDK/testkit 0.36.0 and the stdio provider interface. No filesystem paths, network requests, subprocesses, credentials or durable storage.
+`heic.convert` reads a broker-owned HEIC asset and attaches a reusable JPEG or PNG asset. Command word `heic`; effect **local-write**, risk **Low**. Uses Dekopon SDK/testkit 0.36.0 and the stdio provider interface. No filesystem paths, network requests, subprocesses, credentials or durable storage.
 
 ```sh
-heic chat-asset:1
+heic --format auto chat-asset:1
 # If separately authorized, send the actual reference reported by the gateway:
 asset send <returned-asset-id>
 ```
 
-Input is exactly `{"source":"chat-asset:1"}`. Only `chat-asset:<N>` references are accepted; data URLs, bare base64, paths, URLs, extra fields and stdin are refused. `run-command` is pure; the gateway passes referenced descriptors separately when authorizing `invoke`. Listing metadata does not grant access to unrelated references.
+The input is `{"source":"chat-asset:1","format":"auto"}`. The format defaults to `png`.
+Auto produces JPEG for opaque photos and PNG for photos with alpha. The gateway supplies the descriptor for the authorized conversation asset.
 
-Invocation: open → bounded read_all → decode HEIC → encode PNG → allocate(image/png, identity) → write_all → attach. It writes metadata JSON followed by one newline to stdout, for example:
+The converter samples tiled HEVC photos without composing a full-resolution image. It writes metadata JSON followed by one newline to stdout, for example:
 
 ```json
 {"format":"png","width":64,"height":64,"bytes":181,"assetNote":{"id":null,"contentType":"image/png","bytes":181}}
@@ -20,14 +21,11 @@ The attach handle has no conversation ID yet. The gateway numbers it and appends
 
 ## Bounds and decoder safety
 
-- HEIC input: **512 KiB decoded**, unchanged. A known stored length is checked before `read_all` (accounting for identity/base64 storage); decoded length is checked again. The host performs storage decoding.
-- Coded/displayed dimensions: 1–4096 each, at most 16,777,216 pixels.
-- PNG output: at most **8 MiB**, enforced by a bounded encoder sink and host asset limits.
-- Metadata-only JSON no longer requires a large base64 output envelope. Host fuel, memory and deadlines still constrain decoding; these ceilings are not guarantees that every 4K image fits. 4096² RGBA pixels alone occupy 64 MiB.
+- HEIC/HEIF still input up to 8 MiB decoded, 8192 pixels per edge, and 48 Mi pixels.
+- Output up to 3072 pixels per edge for JPEG, 2560 for PNG, and 8 MiB encoded. An oversized encoding triggers another size reduction within the invocation.
+- Applies HEIF crop, rotation, and mirroring. Encodes the SDR image and preserves alpha with PNG.
 
-**Host isolation is mandatory for hostile input.** heic-rs does not propagate the primary pixel ceiling into all HEVC internal allocations; grids retain decoded tiles. Container probing is not a memory guarantee. Use bounded Wasm memory, fuel and deadline; the native seam is for trusted fixtures only. No retry with increased budgets. The 512 KiB ceiling excludes many phone photos.
-
-Decoder remains `heic-rs =0.1.1`, defaults off, `std` only; PNG encoder `png =0.18.0`. HEVC patent rights are not granted by the repository's MIT license. Output is 8-bit RGBA; no HDR tone mapping, ICC management, EXIF-only orientation or metadata preservation is promised. Independent Apple reference tests cover two single-item 8-bit fixtures only; alpha, nonzero rotation/mirror, grids, Main10 and broader camera fidelity remain unvalidated. No claim of native-safe arbitrary input, fuzz coverage or general phone-photo support.
+Host isolation is mandatory for untrusted photos. The Wasm memory, fuel, and deadline limits can refuse a file within the input ceilings. The decoder handles 8-bit and Main10 HEVC stills and excludes image sequences, AVIF, and ProRAW. HDR gain maps, ICC transforms, and EXIF-only orientation are outside the conversion contract.
 
 ## Example authorization
 
@@ -64,4 +62,4 @@ DEKOPON_PROVIDER_COMPONENT="$PWD/heic-provider.wasm" cargo test --locked
 
 Component ABI is wasm32-unknown-unknown (not WASI), with only `dekopon:asset/asset@0.1.0` and `dekopon:stdio/streams@0.1.0` imports and the provider 0.4 describe/invoke/run-command exports. SDK/testkit are crates.io `=0.36.0`. CI/release uses provider-workflows at its effective `main` revision.
 
-Native fake-asset tests exercise the complete open/read/allocate/write/attach path, independent pixel references, input bounds, truncation, dimensions, output bounds and fail-fast import errors. Component tests require `DEKOPON_PROVIDER_COMPONENT`, verify imports/exports, pure proposals/help and missing-reference refusal. The published testkit has no asset-input builder, so component tests do not claim a successful asset conversion or the historical data-URL fuel measurements. Fixture provenance is in `tests/fixtures/README.md`.
+Native tests cover bounds, original PNG output, and auto JPEG output. The component tests exercise a broker-authorized 48 MP Main10 tile conversion and descriptor admission. Fixture provenance is in `tests/fixtures/README.md`.
