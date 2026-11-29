@@ -1,4 +1,4 @@
-//! Component conformance and admission; successful conversion uses native fake assets.
+//! Component conformance and conversion with broker-owned file descriptors.
 use dekopon_heic_provider::HeicProvider;
 use dekopon_provider_sdk::{CommandRunOutcome, provider};
 use dekopon_provider_sdk_testkit::{Harness, conformance};
@@ -83,4 +83,107 @@ fn missing_descriptor_is_refusal_not_successful_conversion() {
     else {
         panic!("stdin denied")
     };
+}
+
+#[tokio::test]
+async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_budget() {
+    use dekopon_broker_host::{
+        BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, CompiledCacheMode,
+        asset::AssetInputs,
+    };
+    use dekopon_broker_protocol::{AssetEncoding, AssetRow, Streams};
+    use dekopon_capability::{
+        AssetConstraints, ExecutionConstraints, ProposedInvocation, broker::AuthorizationGate,
+    };
+    use dekopon_core::{Actor, TraceId};
+    use std::{fs::File, os::unix::net::UnixStream};
+
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gradient-48mp.heic");
+    let input = File::open(fixture).unwrap();
+    let bytes = input.metadata().unwrap().len();
+    let dir = tempfile::tempdir().unwrap();
+    let limits = BrokerHostLimits {
+        fuel: 24_000_000_000,
+        max_timeout: std::time::Duration::from_secs(300),
+        ..Default::default()
+    };
+    let mut options = BrokerHostOptions {
+        cwasm_dir: Some(dir.path().join("cwasm")),
+        compiled_cache_mode: CompiledCacheMode::Publisher,
+        ..Default::default()
+    };
+    drop(
+        BrokerProviderRegistry::load_with_options([component()], limits.clone(), None, &options)
+            .await
+            .unwrap(),
+    );
+    options.compiled_cache_mode = CompiledCacheMode::Reader;
+    let mut registry =
+        BrokerProviderRegistry::load_with_options([component()], limits, None, &options)
+            .await
+            .unwrap();
+    registry.set_assets(dekopon_http_host::asset::AssetDirectory::new(
+        dir.path().into(),
+        64 * 1024 * 1024,
+    ));
+    let authorized = AuthorizationGate::new()
+        .authorize(
+            ProposedInvocation::new(
+                "heic-fixture".parse().unwrap(),
+                "heic.convert".parse().unwrap(),
+                Actor::Agent {
+                    agent: "fixture-agent".parse().unwrap(),
+                },
+                TraceId::new([1; 16]).unwrap(),
+                json!({"source": "chat-asset:1", "format": "auto"}),
+            ),
+            "heic".parse().unwrap(),
+            "fixture".into(),
+            "fixture".parse().unwrap(),
+            "a".repeat(64),
+            ExecutionConstraints {
+                timeout_ms: 60_000,
+                asset: Some(AssetConstraints {
+                    attach: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let (writer, _reader) = UnixStream::pair().unwrap();
+    let started = std::time::Instant::now();
+    let result = registry
+        .invoke(
+            authorized,
+            None,
+            AssetInputs {
+                rows: vec![AssetRow {
+                    id: 1,
+                    content_type: "image/heic".into(),
+                    encoding: AssetEncoding::Identity,
+                    bytes: Some(bytes),
+                    origin: "chat".into(),
+                    sent: false,
+                }],
+                descriptors: vec![input.into()],
+                streams: Some(Streams {
+                    stdin: None,
+                    stdout: writer.into(),
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.assets.attached.len(), 1);
+    assert_eq!(result.assets.attached[0].content_type, "image/jpeg");
+    assert!(result.assets.attached[0].bytes < 8 * 1024 * 1024);
+    eprintln!(
+        "48 MP CWASM conversion took {:?}, output {} bytes",
+        started.elapsed(),
+        result.assets.attached[0].bytes
+    );
 }

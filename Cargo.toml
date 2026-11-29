@@ -2,11 +2,11 @@
 
 [package]
 name = "dekopon-heic-provider"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.98.1"
 license = "MIT"
-description = "Experimental bounded pure-Rust HEIC to PNG provider for Dekopon"
+description = "Bounded pure-Rust HEIC to JPEG or PNG provider for Dekopon"
 repository = "https://github.com/dekopon-agents/dekopon-provider-heic"
 publish = false
 
@@ -18,13 +18,21 @@ clap = { version = "=4.6.6", features = ["derive"] }
 schemars = "=1.2.2"
 dekopon-provider-sdk = "=0.36.0"
 heic-rs = { version = "=0.1.1", default-features = false, features = ["std"] }
+oxideav-mjpeg = { version = "=0.1.16", default-features = false }
 png = "=0.18.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 
 [dev-dependencies]
+dekopon-broker-host = "=0.36.0"
+dekopon-broker-protocol = "=0.36.0"
+dekopon-capability = "=0.36.0"
+dekopon-core = "=0.36.0"
+dekopon-http-host = "=0.36.0"
 dekopon-provider-sdk-testkit = "=0.36.0"
+tempfile = "3"
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread"] }
+tracing-subscriber = "=0.3.23"
 
 [lints.rust]
 unsafe_code = "deny"
