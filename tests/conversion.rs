@@ -1,7 +1,8 @@
 //! Component conformance and conversion with broker-owned file descriptors.
+use dekopon_broker_host::{BrokerHostError, HostCallRejection};
 use dekopon_heic_provider::HeicProvider;
 use dekopon_provider_sdk::{CommandRunOutcome, provider};
-use dekopon_provider_sdk_testkit::{Harness, conformance};
+use dekopon_provider_sdk_testkit::{Harness, HarnessError, conformance};
 use serde_json::json;
 use std::{path::PathBuf, process::Command};
 
@@ -69,9 +70,18 @@ fn missing_descriptor_is_refusal_not_successful_conversion() {
     let denied = Harness::<HeicProvider>::get(&path)
         .call("heic.convert", input)
         .expect_err("no descriptor supplied");
+    let HarnessError::Invocation(failure) = denied else {
+        panic!("expected invocation failure from broker host: {denied}");
+    };
     assert!(
-        denied.to_string().contains("invalid invocation assets"),
-        "{denied}"
+        matches!(
+            failure.error.as_ref(),
+            BrokerHostError::HostCallRejected {
+                reason: HostCallRejection::AssetCallRejected,
+                ..
+            }
+        ),
+        "unexpected refusal: {failure:?}"
     );
     let bad = Harness::<HeicProvider>::get(&path)
         .call("heic.convert", json!({"source":"/etc/passwd"}))
