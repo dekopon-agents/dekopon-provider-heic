@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.1] - 2026-12-06
+
+- Update the SDK and test harness to Dekopon 0.106.0 and patched Wasmtime while preserving the image budget.
+
 ## [0.3.1] - 2026-10-08
 
 - Update the Dekopon SDK and testkit pins to 0.36.0; keep the HEIC command and component interface unchanged.
