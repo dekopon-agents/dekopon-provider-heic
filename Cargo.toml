@@ -21,7 +21,7 @@ heic-rs = { version = "=0.1.1", default-features = false, features = ["std"] }
 oxideav-mjpeg = { version = "=0.1.16", default-features = false }
 png = "=0.18.0"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 
 [dev-dependencies]
 dekopon-broker-host = "=0.106.0"
