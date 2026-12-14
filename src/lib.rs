@@ -7,7 +7,7 @@ use dekopon_provider_sdk::asset::Encoding;
 use dekopon_provider_sdk::provider::{
     Assets, Capability, Code, Failure, Proposal, Provider, Stdout, Usage,
 };
-use dekopon_provider_sdk::{EffectKind, RiskLevel};
+use dekopon_provider_sdk::{EffectKind, Reuse, RiskLevel};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -128,6 +128,7 @@ impl Capability for Convert {
         "Convert up to 8 MiB HEIC to a JPEG or PNG attachment, up to 3072 pixels on its long edge.";
     const EFFECT: EffectKind = EffectKind::LocalWrite;
     const RISK: RiskLevel = RiskLevel::Low;
+    const REUSE: Reuse = Reuse::Derived;
     type Input = Input;
     type Needs = Assets;
     type Error = HeicError;
