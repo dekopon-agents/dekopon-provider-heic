@@ -1,6 +1,6 @@
 # HEIC provider
 
-`heic.convert` reads a broker-owned HEIC asset and attaches a reusable JPEG or PNG asset. Command word `heic`; effect **local-write**, risk **Low**. Uses Dekopon SDK/testkit 0.106.0 and the stdio provider interface. No filesystem paths, network requests, subprocesses, credentials or durable storage.
+`heic.convert` reads a broker-owned HEIC asset and attaches a reusable JPEG or PNG asset. Command word `heic`; effect **local-write**, risk **Low**. Uses Dekopon SDK/testkit 0.111.0 and the stdio provider interface. No filesystem paths, network requests, subprocesses, credentials or durable storage.
 
 ```sh
 heic --format auto chat-asset:1
@@ -18,6 +18,8 @@ The converter samples tiled HEVC photos without composing a full-resolution imag
 ```
 
 The attach handle has no conversation ID yet. The gateway numbers it and appends its own reference note. **Attach is not send**: delivery requires a separately authorized `asset.send`. Results never contain an `attachments` envelope or image bytes. Failed imports propagate without retry; unattached writers are discarded.
+
+A conversion depends only on the photo's bytes, the requested format and this component, so `heic.convert` declares `Reuse::Derived`. Dekopon can then answer a repeated request with the attachment it already holds and the same metadata, without converting again. It does not reuse an attachment that was already sent. The component needs a Dekopon 0.111.0 or newer host; older ones refuse its manifest.
 
 ## Bounds and decoder safety
 
@@ -60,6 +62,6 @@ cargo clippy --locked --package dekopon-heic-provider --lib --target wasm32-unkn
 DEKOPON_PROVIDER_COMPONENT="$PWD/heic-provider.wasm" cargo test --locked
 ```
 
-Component ABI is wasm32-unknown-unknown with Wasm SIMD128, `dekopon:asset/asset@0.1.0` and `dekopon:stdio/streams@0.1.0` imports, and the provider 0.4 describe/invoke/run-command exports. SDK/testkit are crates.io `=0.106.0`. CI/release uses provider-workflows at its effective `main` revision.
+Component ABI is wasm32-unknown-unknown with Wasm SIMD128, `dekopon:asset/asset@0.1.0` and `dekopon:stdio/streams@0.1.0` imports, and the provider 0.4 describe/invoke/run-command exports. SDK/testkit are crates.io `=0.111.0`. CI/release uses provider-workflows at its effective `main` revision.
 
-Native tests cover bounds, original PNG output, and auto JPEG output. The component tests exercise a broker-authorized 48 MP Main10 tile conversion and descriptor admission. Fixture provenance is in `tests/fixtures/README.md`.
+Native tests cover bounds, original PNG output, and auto JPEG output. The component tests exercise a broker-authorized 48 MP Main10 tile conversion, the replay of a repeated conversion and descriptor admission. Fixture provenance is in `tests/fixtures/README.md`.

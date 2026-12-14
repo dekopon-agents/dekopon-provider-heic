@@ -1,15 +1,77 @@
 //! Component conformance and conversion with broker-owned file descriptors.
-use dekopon_broker_host::{BrokerHostError, HostCallRejection};
+use dekopon_broker_host::{
+    BrokerHostError, BrokerHostLimits, BrokerProviderRegistry, HostCallRejection,
+    asset::AssetInputs,
+};
+use dekopon_broker_protocol::{AssetEncoding, AssetRow, DerivedAsset, Streams};
+use dekopon_capability::{
+    AssetConstraints, AuthorizedInvocation, ExecutionConstraints, ProposedInvocation,
+    broker::AuthorizationGate,
+};
+use dekopon_core::{Actor, TraceId};
 use dekopon_heic_provider::HeicProvider;
-use dekopon_provider_sdk::{CommandRunOutcome, provider};
+use dekopon_provider_sdk::{CommandRunOutcome, Reuse, provider};
 use dekopon_provider_sdk_testkit::{Harness, HarnessError, conformance};
-use serde_json::json;
-use std::{path::PathBuf, process::Command};
+use serde_json::{Value, json};
+use std::{fs::File, io::Read, os::unix::net::UnixStream, path::PathBuf, process::Command};
 
 fn component() -> PathBuf {
     std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
         .expect("DEKOPON_PROVIDER_COMPONENT must name freshly built component")
         .into()
+}
+fn authorized(input: Value) -> AuthorizedInvocation {
+    AuthorizationGate::new()
+        .authorize(
+            ProposedInvocation::new(
+                "heic-fixture".parse().unwrap(),
+                "heic.convert".parse().unwrap(),
+                Actor::Agent {
+                    agent: "fixture-agent".parse().unwrap(),
+                },
+                TraceId::new([1; 16]).unwrap(),
+                input,
+            ),
+            "heic".parse().unwrap(),
+            "fixture".into(),
+            "fixture".parse().unwrap(),
+            "a".repeat(64),
+            ExecutionConstraints {
+                timeout_ms: 60_000,
+                asset: Some(AssetConstraints {
+                    attach: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+}
+/// The named fixture as `chat-asset:1`, with the earlier results the gateway offers for it.
+fn photo(name: &str, derived: Option<Vec<DerivedAsset>>) -> (AssetInputs, UnixStream) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let input = File::open(path).unwrap();
+    let (writer, reader) = UnixStream::pair().unwrap();
+    let inputs = AssetInputs {
+        rows: vec![AssetRow {
+            id: 1,
+            content_type: "image/heic".into(),
+            encoding: AssetEncoding::Identity,
+            bytes: Some(input.metadata().unwrap().len()),
+            origin: "chat".into(),
+            sent: false,
+            derived,
+        }],
+        descriptors: vec![input.into()],
+        streams: Some(Streams {
+            stdin: None,
+            stdout: writer.into(),
+        }),
+        ..Default::default()
+    };
+    (inputs, reader)
 }
 #[test]
 fn real_component_conforms_to_assets_and_stdio_contract() {
@@ -96,23 +158,74 @@ fn missing_descriptor_is_refusal_not_successful_conversion() {
 }
 
 #[tokio::test]
+async fn repeated_conversion_replays_the_first_result_without_converting_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let limits = BrokerHostLimits {
+        max_timeout: std::time::Duration::from_secs(60),
+        ..Default::default()
+    };
+    let mut registry = BrokerProviderRegistry::load([component()], limits)
+        .await
+        .unwrap();
+    registry.set_assets(dekopon_http_host::asset::AssetDirectory::new(
+        dir.path().into(),
+        64 * 1024 * 1024,
+    ));
+    let manifest = registry.manifests().next().unwrap();
+    let [convert] = manifest.capabilities.as_slice() else {
+        panic!("one capability: {manifest:?}")
+    };
+    assert_eq!(convert.id.as_str(), "heic.convert");
+    assert_eq!(convert.reuse, Reuse::Derived);
+
+    let auto = json!({"source": "chat-asset:1", "format": "auto"});
+    let (inputs, mut reader) = photo("flat-64.heic", Some(Vec::new()));
+    let first = registry
+        .invoke(authorized(auto.clone()), None, inputs)
+        .await
+        .unwrap();
+    let mut receipt = String::new();
+    reader.read_to_string(&mut receipt).unwrap();
+    let [converted] = first.assets.attached.as_slice() else {
+        panic!("one attachment: {:?}", first.assets.attached)
+    };
+    let retained = DerivedAsset {
+        id: 2,
+        derivation: converted
+            .derivation
+            .clone()
+            .expect("the first result is offered for reuse"),
+    };
+
+    let (inputs, mut reader) = photo("flat-64.heic", Some(vec![retained.clone()]));
+    let second = registry
+        .invoke(authorized(auto), None, inputs)
+        .await
+        .unwrap();
+    let mut replayed = String::new();
+    reader.read_to_string(&mut replayed).unwrap();
+    assert!(second.assets.attached.is_empty(), "converted again");
+    assert!(
+        second.stderr.contains("chat-asset:2 reused"),
+        "{}",
+        second.stderr
+    );
+    assert_eq!(replayed, receipt);
+
+    let (inputs, _reader) = photo("flat-64.heic", Some(vec![retained]));
+    let png = registry
+        .invoke(authorized(json!({"source": "chat-asset:1"})), None, inputs)
+        .await
+        .unwrap();
+    assert_eq!(png.assets.attached.len(), 1, "another format converts");
+    assert_eq!(png.assets.attached[0].content_type, "image/png");
+}
+
+#[tokio::test]
 async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_budget() {
-    use dekopon_broker_host::{
-        BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, CompiledCacheMode,
-        asset::AssetInputs,
-    };
-    use dekopon_broker_protocol::{AssetEncoding, AssetRow, Streams};
-    use dekopon_capability::{
-        AssetConstraints, ExecutionConstraints, ProposedInvocation, broker::AuthorizationGate,
-    };
-    use dekopon_core::{Actor, TraceId};
-    use std::{fs::File, os::unix::net::UnixStream};
+    use dekopon_broker_host::{BrokerHostOptions, CompiledCacheMode};
 
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
-    let fixture =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/gradient-48mp.heic");
-    let input = File::open(fixture).unwrap();
-    let bytes = input.metadata().unwrap().len();
     let dir = tempfile::tempdir().unwrap();
     let limits = BrokerHostLimits {
         fuel: 24_000_000_000,
@@ -138,53 +251,13 @@ async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_bu
         dir.path().into(),
         64 * 1024 * 1024,
     ));
-    let authorized = AuthorizationGate::new()
-        .authorize(
-            ProposedInvocation::new(
-                "heic-fixture".parse().unwrap(),
-                "heic.convert".parse().unwrap(),
-                Actor::Agent {
-                    agent: "fixture-agent".parse().unwrap(),
-                },
-                TraceId::new([1; 16]).unwrap(),
-                json!({"source": "chat-asset:1", "format": "auto"}),
-            ),
-            "heic".parse().unwrap(),
-            "fixture".into(),
-            "fixture".parse().unwrap(),
-            "a".repeat(64),
-            ExecutionConstraints {
-                timeout_ms: 60_000,
-                asset: Some(AssetConstraints {
-                    attach: true,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let (writer, _reader) = UnixStream::pair().unwrap();
+    let (inputs, _reader) = photo("gradient-48mp.heic", None);
     let started = std::time::Instant::now();
     let result = registry
         .invoke(
-            authorized,
+            authorized(json!({"source": "chat-asset:1", "format": "auto"})),
             None,
-            AssetInputs {
-                rows: vec![AssetRow {
-                    id: 1,
-                    content_type: "image/heic".into(),
-                    encoding: AssetEncoding::Identity,
-                    bytes: Some(bytes),
-                    origin: "chat".into(),
-                    sent: false,
-                }],
-                descriptors: vec![input.into()],
-                streams: Some(Streams {
-                    stdin: None,
-                    stdout: writer.into(),
-                }),
-                ..Default::default()
-            },
+            inputs,
         )
         .await
         .unwrap();
