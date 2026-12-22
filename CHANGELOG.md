@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.5.0] - 2026-12-22
+
+- Declare a conversion reusable, so Dekopon answers a repeated request with the attachment it already has. The component needs Dekopon 0.111.0 or newer.
+
 ## [0.4.1] - 2026-12-06
 
 - Update the SDK and test harness to Dekopon 0.106.0 and patched Wasmtime while preserving the image budget.
