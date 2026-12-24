@@ -191,9 +191,26 @@ fn input_ceiling_is_checked_before_read_and_against_decoded_bytes() {
         } else {
             MAX_INPUT_BYTES.div_ceil(3) * 4
         };
-        for len in [None, Some(limit as u64 + 1)] {
+        let over = if matches!(encoding, Encoding::Identity) {
+            "This HEIC is 104857601 bytes; the limit is 104857600 bytes (100 MiB). \
+             Ask for a smaller copy or a JPEG."
+        } else {
+            // One more base64 group than the limit needs.
+            "This HEIC is about 104857605 bytes; the limit is 104857600 bytes (100 MiB). \
+             Ask for a smaller copy or a JPEG."
+        };
+        let unknown = "This HEIC has no known size; the limit is 104857600 bytes (100 MiB). \
+                       Ask for a smaller copy or a JPEG.";
+        let step = if matches!(encoding, Encoding::Identity) {
+            1
+        } else {
+            4
+        };
+        for (len, message) in [(None, unknown), (Some((limit + step) as u64), over)] {
             f.info.stored_bytes = len;
-            assert!(format!("{:?}", invoke(&f).unwrap_err()).contains("input-limit"));
+            let refusal = invoke(&f).unwrap_err();
+            assert_eq!(refusal.code, "input-limit");
+            assert_eq!(refusal.to_string(), message);
         }
         assert!(!f.calls.borrow().contains(&"read_all"));
         f.info.stored_bytes = Some(limit as u64);
@@ -202,7 +219,13 @@ fn input_ceiling_is_checked_before_read_and_against_decoded_bytes() {
     }
     let mut f = Fake::new(&vec![0; MAX_INPUT_BYTES + 1]);
     f.info.stored_bytes = Some(MAX_INPUT_BYTES as u64);
-    assert!(format!("{:?}", invoke(&f).unwrap_err()).contains("input-limit"));
+    let refusal = invoke(&f).unwrap_err();
+    assert_eq!(refusal.code, "input-limit");
+    assert_eq!(
+        refusal.to_string(),
+        "This HEIC is 104857601 bytes; the limit is 104857600 bytes (100 MiB). \
+         Ask for a smaller copy or a JPEG."
+    );
     assert!(!f.calls.borrow().contains(&"allocate"));
     let f = Fake::new(&vec![0; MAX_INPUT_BYTES]);
     assert!(format!("{:?}", invoke(&f).unwrap_err()).contains("invalid-heic"));
@@ -351,6 +374,13 @@ fn command_requires_one_reference_and_no_stdin() {
             CommandRunOutcome::Failed { .. } | CommandRunOutcome::Rendered { status: 2, .. }
         ));
     }
+    let CommandRunOutcome::Rendered { stdout, .. } =
+        provider::command::<HeicProvider>(&["--help".into()], false)
+    else {
+        panic!("help page")
+    };
+    assert!(stdout.contains("up to 100 MiB input"));
+    assert!(stdout.contains("heic --format auto chat-asset:1"));
     let CommandRunOutcome::Proposed { input, .. } =
         provider::command::<HeicProvider>(&["chat-asset:18446744073709551615".into()], false)
     else {
