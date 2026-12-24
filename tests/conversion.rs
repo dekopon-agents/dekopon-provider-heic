@@ -13,7 +13,13 @@ use dekopon_heic_provider::HeicProvider;
 use dekopon_provider_sdk::{CommandRunOutcome, Reuse, provider};
 use dekopon_provider_sdk_testkit::{Harness, HarnessError, conformance};
 use serde_json::{Value, json};
-use std::{fs::File, io::Read, os::unix::net::UnixStream, path::PathBuf, process::Command};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn component() -> PathBuf {
     std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
@@ -47,11 +53,16 @@ fn authorized(input: Value) -> AuthorizedInvocation {
         )
         .unwrap()
 }
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
 /// The named fixture as `chat-asset:1`, with the earlier results the gateway offers for it.
 fn photo(name: &str, derived: Option<Vec<DerivedAsset>>) -> (AssetInputs, UnixStream) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(name);
+    photo_file(&fixture(name), derived)
+}
+fn photo_file(path: &Path, derived: Option<Vec<DerivedAsset>>) -> (AssetInputs, UnixStream) {
     let input = File::open(path).unwrap();
     let (writer, reader) = UnixStream::pair().unwrap();
     let inputs = AssetInputs {
@@ -268,5 +279,67 @@ async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_bu
         "48 MP CWASM conversion took {:?}, output {} bytes",
         started.elapsed(),
         result.assets.attached[0].bytes
+    );
+}
+
+#[tokio::test]
+async fn a_photo_of_exactly_100_mib_converts_within_512_mib_and_one_byte_more_is_refused() {
+    use dekopon_broker_host::BrokerHostOptions;
+
+    const LIMIT: u64 = 100 * 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let limits = BrokerHostLimits {
+        max_memory_bytes: 512 * 1024 * 1024,
+        fuel: 30_000_000_000,
+        max_timeout: std::time::Duration::from_secs(60),
+        ..Default::default()
+    };
+    let options = BrokerHostOptions {
+        max_total_memory_bytes: Some(512 * 1024 * 1024),
+        ..Default::default()
+    };
+    let mut registry =
+        BrokerProviderRegistry::load_with_options([component()], limits, None, &options)
+            .await
+            .unwrap();
+    registry.set_assets(dekopon_http_host::asset::AssetDirectory::new(
+        dir.path().into(),
+        64 * 1024 * 1024,
+    ));
+
+    // A trailing `free` box, which HEIF readers skip, fills the photo up to the limit.
+    let path = dir.path().join("padded.heic");
+    std::fs::copy(fixture("gradient-48mp.heic"), &path).unwrap();
+    let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+    let padding = u32::try_from(LIMIT - file.metadata().unwrap().len()).unwrap();
+    file.write_all(&padding.to_be_bytes()).unwrap();
+    file.write_all(b"free").unwrap();
+    file.set_len(LIMIT).unwrap();
+
+    let auto = json!({"source": "chat-asset:1", "format": "auto"});
+    let (inputs, _reader) = photo_file(&path, None);
+    let result = registry
+        .invoke(authorized(auto.clone()), None, inputs)
+        .await
+        .unwrap();
+    let [converted] = result.assets.attached.as_slice() else {
+        panic!("one attachment: {result:?}")
+    };
+    assert_eq!(converted.content_type, "image/jpeg");
+    assert!(converted.bytes < 8 * 1024 * 1024);
+
+    file.set_len(LIMIT + 1).unwrap();
+    let (inputs, _reader) = photo_file(&path, None);
+    let refused = registry
+        .invoke(authorized(auto), None, inputs)
+        .await
+        .expect_err("one byte over the limit");
+    let BrokerHostError::ProviderFailure { stderr, .. } = refused.error.as_ref() else {
+        panic!("expected the provider's own refusal: {refused:?}")
+    };
+    assert_eq!(
+        stderr,
+        "This HEIC is 104857601 bytes; the limit is 104857600 bytes (100 MiB). \
+         Ask for a smaller copy or a JPEG.\n"
     );
 }

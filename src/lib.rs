@@ -11,9 +11,9 @@ use dekopon_provider_sdk::{EffectKind, Reuse, RiskLevel};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fmt, io::Write};
+use std::{borrow::Cow, fmt, io::Write};
 
-const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_INPUT_BYTES: usize = 100 * 1024 * 1024;
 const MAX_SOURCE: usize = 31;
 const MAX_DIMENSION: u32 = 8192;
 const MAX_PIXELS: u64 = 48 * 1024 * 1024;
@@ -40,8 +40,8 @@ impl OutputFormat {
 #[command(
     name = "heic",
     version,
-    about = "Convert a HEIC still photo to an image asset, up to 8 MiB input and 48 Mi pixels",
-    after_help = "Host resource limits may refuse smaller images. Attaches a reusable asset; use asset send to deliver it."
+    about = "Convert a HEIC still photo to an image asset, up to 100 MiB input and 48 Mi pixels",
+    after_help = "Example: heic --format auto chat-asset:1\n\nA large photo can take a minute or more. Host resource limits may refuse smaller images. Attaches a reusable asset; use asset send to deliver it."
 )]
 pub struct HeicArgs {
     /// Select JPEG for opaque photos and PNG when alpha is present.
@@ -55,7 +55,7 @@ pub struct HeicArgs {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
-    /// `chat-asset:<N>`; at most 8 MiB decoded HEIC input
+    /// `chat-asset:<N>`; at most 100 MiB decoded HEIC input
     #[schemars(length(min = 12, max = 31), regex(pattern = "^chat-asset:[0-9]+$"))]
     source: String,
     #[serde(default, skip_serializing_if = "OutputFormat::is_png")]
@@ -65,11 +65,11 @@ pub struct Input {
 #[derive(Debug)]
 pub struct HeicError {
     code: &'static str,
-    message: &'static str,
+    message: Cow<'static, str>,
 }
 impl fmt::Display for HeicError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.message)
+        f.write_str(&self.message)
     }
 }
 impl Failure for HeicError {
@@ -77,8 +77,22 @@ impl Failure for HeicError {
         Code::new(self.code)
     }
 }
-fn error(code: &'static str, message: &'static str) -> HeicError {
-    HeicError { code, message }
+fn error(code: &'static str, message: impl Into<Cow<'static, str>>) -> HeicError {
+    HeicError {
+        code,
+        message: message.into(),
+    }
+}
+/// `size` completes "This HEIC ...", in bytes so that one byte over still reads as over.
+fn input_limit(size: impl fmt::Display) -> HeicError {
+    error(
+        "input-limit",
+        format!(
+            "This HEIC {size}; the limit is {MAX_INPUT_BYTES} bytes ({} MiB). \
+             Ask for a smaller copy or a JPEG.",
+            MAX_INPUT_BYTES / (1024 * 1024)
+        ),
+    )
 }
 fn reference(source: &str) -> Result<(), HeicError> {
     let digits = source.strip_prefix("chat-asset:").unwrap_or("");
@@ -124,8 +138,7 @@ impl Provider for HeicProvider {
 impl Capability for Convert {
     type Provider = HeicProvider;
     const NAME: &'static str = "convert";
-    const DESCRIPTION: &'static str =
-        "Convert up to 8 MiB HEIC to a JPEG or PNG attachment, up to 3072 pixels on its long edge.";
+    const DESCRIPTION: &'static str = "Convert up to 100 MiB HEIC to a JPEG or PNG attachment, up to 3072 pixels on its long edge.";
     const EFFECT: EffectKind = EffectKind::LocalWrite;
     const RISK: RiskLevel = RiskLevel::Low;
     const REUSE: Reuse = Reuse::Derived;
@@ -151,15 +164,19 @@ fn convert_with(input: Input, assets: &impl AssetAccess) -> Result<Value, HeicEr
         Encoding::Identity => MAX_INPUT_BYTES,
         Encoding::Base64 => MAX_INPUT_BYTES.div_ceil(3) * 4,
     };
-    if info.stored_bytes.is_none_or(|n| n > stored_limit as u64) {
-        return Err(error(
-            "input-limit",
-            "HEIC requires a known length within the 8 MiB decoded ceiling",
-        ));
+    match info.stored_bytes {
+        None => return Err(input_limit("has no known size")),
+        Some(stored) if stored > stored_limit as u64 => {
+            return Err(input_limit(match info.encoding {
+                Encoding::Identity => format!("is {stored} bytes"),
+                Encoding::Base64 => format!("is about {} bytes", stored / 4 * 3),
+            }));
+        }
+        Some(_) => {}
     }
     let bytes = assets.read_all(&handle)?;
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(error("input-limit", "HEIC input exceeds 8 MiB"));
+        return Err(input_limit(format_args!("is {} bytes", bytes.len())));
     }
     if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
         return Err(error(
