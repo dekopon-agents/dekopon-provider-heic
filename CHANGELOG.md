@@ -1,7 +1,5 @@
 # Changelog
 
-## [0.7.0] - 2026-12-25
-
 ## [0.6.0] - 2026-12-25
 
 - `heic` takes photos of up to 100 MiB, up from 8 MiB. The result is still at most 8 MiB. A photo that large needs up to 512 MiB of memory, more fuel and up to a few minutes.
