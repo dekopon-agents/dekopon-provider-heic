@@ -21,37 +21,37 @@ use std::{
     process::Command,
 };
 
-fn component() -> PathBuf {
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn component() -> TestResult<PathBuf> {
     std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("DEKOPON_PROVIDER_COMPONENT must name freshly built component")
-        .into()
+        .map(PathBuf::from)
+        .ok_or_else(|| "DEKOPON_PROVIDER_COMPONENT must name a freshly built component".into())
 }
-fn authorized(input: Value) -> AuthorizedInvocation {
-    AuthorizationGate::new()
-        .authorize(
-            ProposedInvocation::new(
-                "heic-fixture".parse().unwrap(),
-                "heic.convert".parse().unwrap(),
-                Actor::Agent {
-                    agent: "fixture-agent".parse().unwrap(),
-                },
-                TraceId::new([1; 16]).unwrap(),
-                input,
-            ),
-            "heic".parse().unwrap(),
-            "fixture".into(),
-            "fixture".parse().unwrap(),
-            "a".repeat(64),
-            ExecutionConstraints {
-                timeout_ms: 60_000,
-                asset: Some(AssetConstraints {
-                    attach: true,
-                    ..Default::default()
-                }),
-                ..Default::default()
+fn authorized(input: Value) -> TestResult<AuthorizedInvocation> {
+    Ok(AuthorizationGate::new().authorize(
+        ProposedInvocation::new(
+            "heic-fixture".parse()?,
+            "heic.convert".parse()?,
+            Actor::Agent {
+                agent: "fixture-agent".parse()?,
             },
-        )
-        .unwrap()
+            TraceId::new([1; 16])?,
+            input,
+        ),
+        "heic".parse()?,
+        "fixture".into(),
+        "fixture".parse()?,
+        "a".repeat(64),
+        ExecutionConstraints {
+            timeout_ms: 60_000,
+            asset: Some(AssetConstraints {
+                attach: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )?)
 }
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -59,18 +59,24 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 /// The named fixture as `chat-asset:1`, with the earlier results the gateway offers for it.
-fn photo(name: &str, derived: Option<Vec<DerivedAsset>>) -> (AssetInputs, UnixStream) {
+fn photo(
+    name: &str,
+    derived: Option<Vec<DerivedAsset>>,
+) -> std::io::Result<(AssetInputs, UnixStream)> {
     photo_file(&fixture(name), derived)
 }
-fn photo_file(path: &Path, derived: Option<Vec<DerivedAsset>>) -> (AssetInputs, UnixStream) {
-    let input = File::open(path).unwrap();
-    let (writer, reader) = UnixStream::pair().unwrap();
+fn photo_file(
+    path: &Path,
+    derived: Option<Vec<DerivedAsset>>,
+) -> std::io::Result<(AssetInputs, UnixStream)> {
+    let input = File::open(path)?;
+    let (writer, reader) = UnixStream::pair()?;
     let inputs = AssetInputs {
         rows: vec![AssetRow {
             id: 1,
             content_type: "image/heic".into(),
             encoding: AssetEncoding::Identity,
-            bytes: Some(input.metadata().unwrap().len()),
+            bytes: Some(input.metadata()?.len()),
             origin: "chat".into(),
             sent: false,
             derived,
@@ -82,17 +88,18 @@ fn photo_file(path: &Path, derived: Option<Vec<DerivedAsset>>) -> (AssetInputs, 
         }),
         ..Default::default()
     };
-    (inputs, reader)
+    Ok((inputs, reader))
 }
 #[test]
-fn real_component_conforms_to_assets_and_stdio_contract() {
-    conformance::<HeicProvider>(component()).expect("asset + stdio and typed manifest");
+fn real_component_conforms_to_assets_and_stdio_contract() -> TestResult {
+    conformance::<HeicProvider>(component()?).expect("asset + stdio and typed manifest");
+    Ok(())
 }
 #[test]
-fn component_has_only_assets_stdio_and_provider_export() {
+fn component_has_only_assets_stdio_and_provider_export() -> TestResult {
     let output = Command::new("wasm-tools")
         .args(["component", "wit"])
-        .arg(component())
+        .arg(component()?)
         .output()
         .unwrap();
     assert!(
@@ -125,10 +132,11 @@ fn component_has_only_assets_stdio_and_provider_export() {
     ] {
         assert!(!wit.contains(denied), "unexpected import {denied}: {wit}");
     }
+    Ok(())
 }
 #[test]
-fn missing_descriptor_is_refusal_not_successful_conversion() {
-    let path = component();
+fn missing_descriptor_is_refusal_not_successful_conversion() -> TestResult {
+    let path = component()?;
     let CommandRunOutcome::Proposed {
         capability,
         input,
@@ -166,16 +174,17 @@ fn missing_descriptor_is_refusal_not_successful_conversion() {
     else {
         panic!("stdin denied")
     };
+    Ok(())
 }
 
 #[tokio::test]
-async fn repeated_conversion_replays_the_first_result_without_converting_again() {
+async fn repeated_conversion_replays_the_first_result_without_converting_again() -> TestResult {
     let dir = tempfile::tempdir().unwrap();
     let limits = BrokerHostLimits {
         max_timeout: std::time::Duration::from_secs(60),
         ..Default::default()
     };
-    let mut registry = BrokerProviderRegistry::load([component()], limits)
+    let mut registry = BrokerProviderRegistry::load([component()?], limits)
         .await
         .unwrap();
     registry.set_assets(dekopon_http_host::asset::AssetDirectory::new(
@@ -190,9 +199,9 @@ async fn repeated_conversion_replays_the_first_result_without_converting_again()
     assert_eq!(convert.reuse, Reuse::Derived);
 
     let auto = json!({"source": "chat-asset:1", "format": "auto"});
-    let (inputs, mut reader) = photo("flat-64.heic", Some(Vec::new()));
+    let (inputs, mut reader) = photo("flat-64.heic", Some(Vec::new()))?;
     let first = registry
-        .invoke(authorized(auto.clone()), None, inputs)
+        .invoke(authorized(auto.clone())?, None, inputs)
         .await
         .unwrap();
     let mut receipt = String::new();
@@ -208,9 +217,9 @@ async fn repeated_conversion_replays_the_first_result_without_converting_again()
             .expect("the first result is offered for reuse"),
     };
 
-    let (inputs, mut reader) = photo("flat-64.heic", Some(vec![retained.clone()]));
+    let (inputs, mut reader) = photo("flat-64.heic", Some(vec![retained.clone()]))?;
     let second = registry
-        .invoke(authorized(auto), None, inputs)
+        .invoke(authorized(auto)?, None, inputs)
         .await
         .unwrap();
     let mut replayed = String::new();
@@ -223,17 +232,19 @@ async fn repeated_conversion_replays_the_first_result_without_converting_again()
     );
     assert_eq!(replayed, receipt);
 
-    let (inputs, _reader) = photo("flat-64.heic", Some(vec![retained]));
+    let (inputs, _reader) = photo("flat-64.heic", Some(vec![retained]))?;
     let png = registry
-        .invoke(authorized(json!({"source": "chat-asset:1"})), None, inputs)
+        .invoke(authorized(json!({"source": "chat-asset:1"}))?, None, inputs)
         .await
         .unwrap();
     assert_eq!(png.assets.attached.len(), 1, "another format converts");
     assert_eq!(png.assets.attached[0].content_type, "image/png");
+    Ok(())
 }
 
 #[tokio::test]
-async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_budget() {
+async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_budget() -> TestResult
+{
     use dekopon_broker_host::{BrokerHostOptions, CompiledCacheMode};
 
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
@@ -249,24 +260,24 @@ async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_bu
         ..Default::default()
     };
     drop(
-        BrokerProviderRegistry::load_with_options([component()], limits.clone(), None, &options)
+        BrokerProviderRegistry::load_with_options([component()?], limits.clone(), None, &options)
             .await
             .unwrap(),
     );
     options.compiled_cache_mode = CompiledCacheMode::Reader;
     let mut registry =
-        BrokerProviderRegistry::load_with_options([component()], limits, None, &options)
+        BrokerProviderRegistry::load_with_options([component()?], limits, None, &options)
             .await
             .unwrap();
     registry.set_assets(dekopon_http_host::asset::AssetDirectory::new(
         dir.path().into(),
         64 * 1024 * 1024,
     ));
-    let (inputs, _reader) = photo("gradient-48mp.heic", None);
+    let (inputs, _reader) = photo("gradient-48mp.heic", None)?;
     let started = std::time::Instant::now();
     let result = registry
         .invoke(
-            authorized(json!({"source": "chat-asset:1", "format": "auto"})),
+            authorized(json!({"source": "chat-asset:1", "format": "auto"}))?,
             None,
             inputs,
         )
@@ -280,10 +291,12 @@ async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_bu
         started.elapsed(),
         result.assets.attached[0].bytes
     );
+    Ok(())
 }
 
 #[tokio::test]
-async fn a_photo_of_exactly_100_mib_converts_within_512_mib_and_one_byte_more_is_refused() {
+async fn a_photo_of_exactly_100_mib_converts_within_512_mib_and_one_byte_more_is_refused()
+-> TestResult {
     use dekopon_broker_host::BrokerHostOptions;
 
     const LIMIT: u64 = 100 * 1024 * 1024;
@@ -299,7 +312,7 @@ async fn a_photo_of_exactly_100_mib_converts_within_512_mib_and_one_byte_more_is
         ..Default::default()
     };
     let mut registry =
-        BrokerProviderRegistry::load_with_options([component()], limits, None, &options)
+        BrokerProviderRegistry::load_with_options([component()?], limits, None, &options)
             .await
             .unwrap();
     registry.set_assets(dekopon_http_host::asset::AssetDirectory::new(
@@ -317,9 +330,9 @@ async fn a_photo_of_exactly_100_mib_converts_within_512_mib_and_one_byte_more_is
     file.set_len(LIMIT).unwrap();
 
     let auto = json!({"source": "chat-asset:1", "format": "auto"});
-    let (inputs, _reader) = photo_file(&path, None);
+    let (inputs, _reader) = photo_file(&path, None)?;
     let result = registry
-        .invoke(authorized(auto.clone()), None, inputs)
+        .invoke(authorized(auto.clone())?, None, inputs)
         .await
         .unwrap();
     let [converted] = result.assets.attached.as_slice() else {
@@ -329,9 +342,9 @@ async fn a_photo_of_exactly_100_mib_converts_within_512_mib_and_one_byte_more_is
     assert!(converted.bytes < 8 * 1024 * 1024);
 
     file.set_len(LIMIT + 1).unwrap();
-    let (inputs, _reader) = photo_file(&path, None);
+    let (inputs, _reader) = photo_file(&path, None)?;
     let refused = registry
-        .invoke(authorized(auto), None, inputs)
+        .invoke(authorized(auto)?, None, inputs)
         .await
         .expect_err("one byte over the limit");
     let BrokerHostError::ProviderFailure { stderr, .. } = refused.error.as_ref() else {
@@ -342,4 +355,5 @@ async fn a_photo_of_exactly_100_mib_converts_within_512_mib_and_one_byte_more_is
         "This HEIC is 104857601 bytes; the limit is 104857600 bytes (100 MiB). \
          Ask for a smaller copy or a JPEG.\n"
     );
+    Ok(())
 }
