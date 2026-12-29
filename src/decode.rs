@@ -216,7 +216,7 @@ fn coded_picture(ctx: &Context<'_>, id: u32, (w, h): (u32, u32)) -> Result<Frame
         .ok_or_else(|| error("unsupported-heic", "HEIC item has no HEVC configuration"))?;
     let params = hvcc.parameter_sets();
     let sp = hevc::probe(&params).map_err(invalid)?;
-    dimensions(sp.width, sp.height)?;
+    dimensions("An HEVC picture in this HEIC", sp.width, sp.height)?;
     if (sp.width, sp.height) != (w, h) {
         return Err(error(
             "invalid-heic",

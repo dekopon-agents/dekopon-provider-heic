@@ -144,6 +144,7 @@ fn real_fixtures_flow_through_handles_and_attach_metadata_only() {
         );
         assert_eq!(out["width"], dimension);
         assert_eq!(out["height"], dimension);
+        assert!(out.get("shrunkFrom").is_none());
         assert_eq!(out["assetNote"]["id"], Value::Null);
         assert_eq!(out["assetNote"]["contentType"], "image/png");
         assert_eq!(out["assetNote"]["bytes"], f.output.borrow().len());
@@ -249,19 +250,40 @@ fn invalid_truncated_and_oversized_dimensions_refuse_before_allocation() {
         assert!(invoke(&f).is_err());
         assert!(!f.calls.borrow().contains(&"allocate"));
     }
-    for (width, height) in [(8193_u32, 64_u32), (64, 8193), (u32::MAX, u32::MAX)] {
+    let over = [
+        (8193_u32, 64_u32),
+        (64, 8193),
+        (8192, 6145),
+        (u32::MAX, u32::MAX),
+    ];
+    for (width, height) in over {
         let mut bytes = bytes.to_vec();
         let ispe = bytes.windows(4).position(|b| b == b"ispe").unwrap();
         bytes[ispe + 8..ispe + 12].copy_from_slice(&width.to_be_bytes());
         bytes[ispe + 12..ispe + 16].copy_from_slice(&height.to_be_bytes());
         let f = Fake::new(&bytes);
-        assert!(format!("{:?}", invoke(&f).unwrap_err()).contains("dimension-limit"));
+        let refusal = invoke(&f).unwrap_err();
+        assert_eq!(refusal.code, "dimension-limit");
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "This HEIC is {width}x{height} pixels; the limit is 8192 on a side and 48 Mi pixels in all. \
+                 Ask for a smaller copy or a JPEG."
+            )
+        );
+        assert!(!f.calls.borrow().contains(&"allocate"));
     }
-    for (w, h) in [(1, 1), (1352, 2185), (4032, 3024), (8064, 6048)] {
-        assert!(dimensions(w, h).is_ok());
+    for (w, h) in [
+        (1, 1),
+        (1352, 2185),
+        (4032, 3024),
+        (8064, 6048),
+        (8192, 6144),
+    ] {
+        assert!(dimensions("This HEIC", w, h).is_ok());
     }
     for (w, h) in [(0, 1), (1, 0), (8193, 1), (1, 8193), (8192, 8192)] {
-        assert!(dimensions(w, h).is_err());
+        assert!(dimensions("This HEIC", w, h).is_err());
     }
 }
 
@@ -303,8 +325,40 @@ fn a_tiled_main10_48_megapixel_photo_is_downsampled_for_editing() {
     let result = checked(json!({"source":"chat-asset:1","format":"auto"}), &f).unwrap();
     assert_eq!(result["width"], 3072);
     assert_eq!(result["height"], 2304);
+    assert_eq!(result["shrunkFrom"], "8064x6048");
     assert_eq!(result["assetNote"]["contentType"], "image/jpeg");
     assert!(f.output.borrow().len() < MAX_OUTPUT_BYTES);
+}
+
+#[test]
+fn a_rotated_png_reports_the_displayed_size() {
+    let mut photo = include_bytes!("../tests/fixtures/gradient-48mp.heic").to_vec();
+    let irot = photo.windows(4).position(|b| b == b"irot").unwrap();
+    photo[irot + 4] = 1;
+    let result = invoke(&Fake::new(&photo)).unwrap();
+    assert_eq!(result["height"], 2560);
+    assert_eq!(result["shrunkFrom"], "6048x8064");
+}
+
+#[test]
+fn a_png_shrunk_only_to_fit_the_byte_limit_reports_its_original_size() {
+    // Incompressible RGBA pixels below the PNG edge limit.
+    let mut seed = 1_u32;
+    let (width, height) = (2048, 1152);
+    let mut data = vec![0; (width * height * 4) as usize];
+    for byte in &mut data {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *byte = (seed >> 24) as u8;
+    }
+    let image = heic_rs::Image {
+        width,
+        height,
+        layout: heic_rs::PixelLayout::Rgba8,
+        data,
+    };
+    let result = encode_and_attach(image, true, (width, height), &Fake::new(&[])).unwrap();
+    assert!(result["width"].as_u64().unwrap() < u64::from(width));
+    assert_eq!(result["shrunkFrom"], "2048x1152");
 }
 
 #[test]
@@ -381,6 +435,9 @@ fn command_requires_one_reference_and_no_stdin() {
     };
     assert!(stdout.contains("up to 100 MiB input"));
     assert!(stdout.contains("heic --format auto chat-asset:1"));
+    for term in ["2560", "3072", "8 MiB", "shrunkFrom", "512 KiB", "4096"] {
+        assert!(stdout.contains(term), "{term}");
+    }
     let CommandRunOutcome::Proposed { input, .. } =
         provider::command::<HeicProvider>(&["chat-asset:18446744073709551615".into()], false)
     else {
