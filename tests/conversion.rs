@@ -273,7 +273,7 @@ async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_bu
         dir.path().into(),
         64 * 1024 * 1024,
     ));
-    let (inputs, _reader) = photo("gradient-48mp.heic", None)?;
+    let (inputs, mut reader) = photo("gradient-48mp.heic", None)?;
     let started = std::time::Instant::now();
     let result = registry
         .invoke(
@@ -286,6 +286,8 @@ async fn wasmtime_converts_a_48_megapixel_tiled_main10_photo_with_the_pi_fuel_bu
     assert_eq!(result.assets.attached.len(), 1);
     assert_eq!(result.assets.attached[0].content_type, "image/jpeg");
     assert!(result.assets.attached[0].bytes < 8 * 1024 * 1024);
+    let receipt: Value = serde_json::from_reader(&mut reader)?;
+    assert_eq!(receipt["shrunkFrom"], "8064x6048");
     eprintln!(
         "48 MP CWASM conversion took {:?}, output {} bytes",
         started.elapsed(),

@@ -14,7 +14,7 @@ Auto produces JPEG for opaque photos and PNG for photos with alpha. The gateway 
 The converter samples tiled HEVC photos without composing a full-resolution image. It writes metadata JSON followed by one newline to stdout, for example:
 
 ```json
-{"format":"png","width":64,"height":64,"bytes":181,"assetNote":{"id":null,"contentType":"image/png","bytes":181}}
+{"format":"jpeg","width":3072,"height":2304,"shrunkFrom":"8064x6048","bytes":400307,"assetNote":{"id":null,"contentType":"image/jpeg","bytes":400307}}
 ```
 
 The attach handle has no conversation ID yet. The gateway numbers it and appends its own reference note. **Attach is not send**: delivery requires a separately authorized `asset.send`. Results never contain an `attachments` envelope or image bytes. Failed imports propagate without retry; unattached writers are discarded.
@@ -24,7 +24,8 @@ A conversion depends only on the photo's bytes, the requested format and this co
 ## Bounds and decoder safety
 
 - HEIC/HEIF still input up to 100 MiB decoded, 8192 pixels per edge, and 48 Mi pixels.
-- Output up to 3072 pixels per edge for JPEG, 2560 for PNG, and 8 MiB encoded. The default PNG path preserves dimensions for legacy inputs up to 512 KiB and 4096 pixels per edge when they fit the output budget. An oversized encoding triggers another size reduction within the invocation.
+- The long edge is at most 3072 pixels for JPEG or 2560 for PNG. Default PNG keeps the original size for inputs up to 512 KiB and 4096 pixels per edge if the output fits 8 MiB.
+- The converter shrinks the image further if needed to fit 8 MiB. Only a smaller copy has `shrunkFrom` on stdout, giving the original displayed width and height in pixels after cropping and rotation. `width` and `height` describe the copy.
 - Applies HEIF crop, rotation, and mirroring. Encodes the SDR image and preserves alpha with PNG.
 
 Host isolation is mandatory for untrusted photos. The Wasm memory, fuel, and deadline limits can refuse a file within the input ceilings: allow memory for the file plus about 50 MB, and about 100 billion fuel for a detailed 48-megapixel photo of 66 MB. The decoder handles 8-bit and Main10 HEVC stills and excludes image sequences, AVIF, and ProRAW. HDR gain maps, ICC transforms, and EXIF-only orientation are outside the conversion contract.

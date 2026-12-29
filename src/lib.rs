@@ -41,7 +41,13 @@ impl OutputFormat {
     name = "heic",
     version,
     about = "Convert a HEIC still photo to an image asset, up to 100 MiB input and 48 Mi pixels",
-    after_help = "Example: heic --format auto chat-asset:1\n\nA large photo can take a minute or more. Host resource limits may refuse smaller images. Attaches a reusable asset; use asset send to deliver it."
+    after_help = "Example: heic --format auto chat-asset:1\n\n\
+        A photo comes back at most 2560 pixels on its long edge as PNG, or 3072 as JPEG \
+        (--format auto), and smaller if it would be over 8 MiB. The answer then has shrunkFrom, \
+        its original size. Default PNG keeps the size of inputs up to 512 KiB and 4096 pixels \
+        per side if the output fits 8 MiB.\n\n\
+        A large photo can take a minute or more. Host resource limits may refuse smaller images. \
+        Attaches a reusable asset; use asset send to deliver it."
 )]
 pub struct HeicArgs {
     /// Select JPEG for opaque photos and PNG when alpha is present.
@@ -186,8 +192,12 @@ fn convert_with(input: Input, assets: &impl AssetAccess) -> Result<Value, HeicEr
     }
     let info = heic_rs::probe(&bytes)
         .map_err(|_| error("invalid-heic", "HEIC metadata is invalid or unsupported"))?;
-    dimensions(info.coded_width, info.coded_height)?;
-    dimensions(info.width, info.height)?;
+    dimensions("This HEIC", info.width, info.height)?;
+    dimensions(
+        "The coded image in this HEIC",
+        info.coded_width,
+        info.coded_height,
+    )?;
     if matches!(
         info.brand,
         heic_rs::Brand::Hevc | heic_rs::Brand::Msf1 | heic_rs::Brand::Avif
@@ -210,6 +220,15 @@ fn convert_with(input: Input, assets: &impl AssetAccess) -> Result<Value, HeicEr
         2560
     };
     let image = decode::photo(&bytes, &info, png, max_edge)?;
+    encode_and_attach(image, png, (info.width, info.height), assets)
+}
+
+fn encode_and_attach(
+    image: heic_rs::Image,
+    png: bool,
+    (width, height): (u32, u32),
+    assets: &impl AssetAccess,
+) -> Result<Value, HeicError> {
     let (image, output) = encode(image, png)?;
     let (format, content_type) = if png {
         ("png", "image/png")
@@ -219,10 +238,12 @@ fn convert_with(input: Input, assets: &impl AssetAccess) -> Result<Value, HeicEr
     let writer = assets.allocate(content_type, Encoding::Identity)?;
     assets.write_all(&writer, &output)?;
     let attached = assets.attach(writer)?;
-    Ok(
-        json!({"format":format,"width":image.width,"height":image.height,"bytes":output.len(),
-        "assetNote":{"id":attached.id,"contentType":attached.content_type,"bytes":attached.stored_bytes}}),
-    )
+    let mut result = json!({"format":format,"width":image.width,"height":image.height,"bytes":output.len(),
+        "assetNote":{"id":attached.id,"contentType":attached.content_type,"bytes":attached.stored_bytes}});
+    if image.width < width || image.height < height {
+        result["shrunkFrom"] = json!(format!("{width}x{height}"));
+    }
+    Ok(result)
 }
 
 fn encode(mut image: heic_rs::Image, png: bool) -> Result<(heic_rs::Image, Vec<u8>), HeicError> {
@@ -263,7 +284,7 @@ fn encode_png(image: &heic_rs::Image, out: &mut BoundedOutput) -> Result<(), ()>
     writer.write_image_data(&image.data).map_err(|_| ())?;
     writer.finish().map_err(|_| ())
 }
-fn dimensions(width: u32, height: u32) -> Result<(), HeicError> {
+fn dimensions(subject: &str, width: u32, height: u32) -> Result<(), HeicError> {
     if width == 0
         || height == 0
         || width > MAX_DIMENSION
@@ -272,7 +293,11 @@ fn dimensions(width: u32, height: u32) -> Result<(), HeicError> {
     {
         return Err(error(
             "dimension-limit",
-            "coded and displayed dimensions must be 1..8192 with at most 48 Mi pixels",
+            format!(
+                "{subject} is {width}x{height} pixels; the limit is {MAX_DIMENSION} on a side \
+                 and {} Mi pixels in all. Ask for a smaller copy or a JPEG.",
+                MAX_PIXELS / (1024 * 1024)
+            ),
         ));
     }
     Ok(())
