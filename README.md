@@ -6,10 +6,14 @@ into a JPEG or PNG it can inspect. The copy joins the chat's files. Sending it n
 
 ## Install
 
-Work in the [starter](https://github.com/dekopon-agents/dekopon#try-it) directory `render.py` made.
 Hosts older than Dekopon 0.111.0 refuse the plugin's manifest.
 
-1. For a local install, download and check the plugin.
+If `broker.yaml` already uses `providerSet`, [install by digest](https://dekopon-agents.github.io/providers/ship/#install).
+Add `ghcr.io/dekopon-agents/provider-heic` to your full `providers.yaml` and skip to step 2.
+Adapt the starter's grants and instructions to your principal and agent.
+
+1. The [starter](https://github.com/dekopon-agents/dekopon#try-it) needs its local `cli-probe` Wasm,
+   so install HEIC as a file too. In the directory `render.py` made, download and check the plugin.
 
    ```sh
    cd providers
@@ -26,10 +30,6 @@ Hosts older than Dekopon 0.111.0 refuse the plugin's manifest.
    ```yaml
      - providers/heic-provider.wasm
    ```
-
-   For a persistent broker, [install by digest](https://dekopon-agents.github.io/providers/ship/#install)
-   instead. Include `ghcr.io/dekopon-agents/provider-heic` alongside your other providers and replace
-   the entire `providers:` list with `providerSet: {lockPath: providers.lock.yaml, storePath: store}`.
 
 2. For either install, add this under `capabilities:` in `broker.yaml`
 
@@ -68,7 +68,16 @@ Hosts older than Dekopon 0.111.0 refuse the plugin's manifest.
    Keep the `probe` directions and add “You can also run `heic` on a chat photo. Start with `heic --help`.”
    To let the model see pictures, add `modalities: [image]` beside `classes` in `gatewayd.yaml`.
 
-5. Run `dekopon-brokerd check broker.yaml`, then start the broker and gateway as the starter shows.
+5. For a local install, run `dekopon-brokerd check broker.yaml`. For a digest install, use a private
+   check directory separate from the live store.
+
+   ```sh
+   dekopon-brokerd check broker.yaml --provider-set providers.yaml --store ./check-store
+   ```
+
+   After a digest check, use your usual `provider sync` to update the live lock and store.
+
+   For the starter, follow its instructions to start the broker and gateway.
    Save a HEIC photo without transparency as `photo.heic` in the starter directory and ask.
 
    ```sh
