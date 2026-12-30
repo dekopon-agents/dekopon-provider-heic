@@ -6,15 +6,14 @@ into a JPEG or PNG it can inspect. The copy joins the chat's files. Sending it n
 
 ## Install
 
-Work in the [starter](https://github.com/dekopon-agents/dekopon#try-it) directory `render.py` made.
 Hosts older than Dekopon 0.111.0 refuse the plugin's manifest.
 
-1. For a persistent broker, [install by digest](https://dekopon-agents.github.io/providers/ship/#install).
-   Add `ghcr.io/dekopon-agents/provider-heic` to your full `providers.yaml` set, keeping the starter's
-   `cli-probe`. In `broker.yaml`, replace the entire `providers:` list with
-   `providerSet: {lockPath: providers.lock.yaml, storePath: store}` and skip to step 2.
+If `broker.yaml` already uses `providerSet`, [install by digest](https://dekopon-agents.github.io/providers/ship/#install).
+Add `ghcr.io/dekopon-agents/provider-heic` to your full `providers.yaml` and skip to step 2.
+Adapt the starter's grants and instructions to your principal and agent.
 
-   For a local install, download and check the plugin.
+1. The [starter](https://github.com/dekopon-agents/dekopon#try-it) needs its local `cli-probe` Wasm,
+   so install HEIC as a file too. In the directory `render.py` made, download and check the plugin.
 
    ```sh
    cd providers
@@ -76,7 +75,9 @@ Hosts older than Dekopon 0.111.0 refuse the plugin's manifest.
    dekopon-brokerd check broker.yaml --provider-set providers.yaml --store ./check-store
    ```
 
-   Then start the broker and gateway as the starter shows.
+   After a digest check, use your usual `provider sync` to update the live lock and store.
+
+   For the starter, follow its instructions to start the broker and gateway.
    Save a HEIC photo without transparency as `photo.heic` in the starter directory and ask.
 
    ```sh
