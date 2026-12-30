@@ -1,68 +1,91 @@
-# HEIC provider
+# HEIC photos for Dekopon
 
-`heic.convert` reads a broker-owned HEIC asset and attaches a reusable JPEG or PNG asset. Command word `heic`; effect **local-write**, risk **Low**. Uses Dekopon SDK/testkit 0.111.0 and the stdio provider interface. No filesystem paths, network requests, subprocesses, credentials or durable storage.
+With `heic`, a [Dekopon](https://github.com/dekopon-agents/dekopon) agent can turn an iPhone's HEIC photo
+into a JPEG or PNG it can inspect. The copy joins the chat's files. Sending it needs the
+[asset](https://github.com/dekopon-agents/dekopon-provider-asset) plugin and its `asset.send` grant.
 
-```sh
-heic --format auto chat-asset:1
-# If separately authorized, send the actual reference reported by the gateway:
-asset send <returned-asset-id>
-```
+## Install
 
-The input is `{"source":"chat-asset:1","format":"auto"}`. The format defaults to `png`.
-Auto produces JPEG for opaque photos and PNG for photos with alpha. The gateway supplies the descriptor for the authorized conversation asset.
+Work in the [starter](https://github.com/dekopon-agents/dekopon#try-it) directory `render.py` made.
+Hosts older than Dekopon 0.111.0 refuse the plugin's manifest.
 
-The converter samples tiled HEVC photos without composing a full-resolution image. It writes metadata JSON followed by one newline to stdout, for example:
+1. For a local install, download and check the plugin.
 
-```json
-{"format":"jpeg","width":3072,"height":2304,"shrunkFrom":"8064x6048","bytes":400307,"assetNote":{"id":null,"contentType":"image/jpeg","bytes":400307}}
-```
+   ```sh
+   cd providers
+   base=https://github.com/dekopon-agents/dekopon-provider-heic/releases/latest/download
+   curl -fsSLO "$base/heic-provider.wasm"
+   curl -fsSLO "$base/heic-provider.wasm.sha256"
+   chmod 600 heic-provider.wasm
+   shasum -a 256 -c heic-provider.wasm.sha256
+   cd ..
+   ```
 
-The attach handle has no conversation ID yet. The gateway numbers it and appends its own reference note. **Attach is not send**: delivery requires a separately authorized `asset.send`. Results never contain an `attachments` envelope or image bytes. Failed imports propagate without retry; unattached writers are discarded.
+   Add this under `providers:` in `broker.yaml`.
 
-A conversion depends only on the photo's bytes, the requested format and this component, so `heic.convert` declares `Reuse::Derived`. Dekopon can then answer a repeated request with the attachment it already holds and the same metadata, without converting again. It does not reuse an attachment that was already sent. The component needs a Dekopon 0.111.0 or newer host; older ones refuse its manifest.
+   ```yaml
+     - providers/heic-provider.wasm
+   ```
 
-## Bounds and decoder safety
+   For a persistent broker, [install by digest](https://dekopon-agents.github.io/providers/ship/#install)
+   instead. Include `ghcr.io/dekopon-agents/provider-heic` alongside your other providers and replace
+   the entire `providers:` list with `providerSet: {lockPath: providers.lock.yaml, storePath: store}`.
 
-- HEIC/HEIF still input up to 100 MiB decoded, 8192 pixels per edge, and 48 Mi pixels.
-- The long edge is at most 3072 pixels for JPEG or 2560 for PNG. Default PNG keeps the original size for inputs up to 512 KiB and 4096 pixels per edge if the output fits 8 MiB.
-- The converter shrinks the image further if needed to fit 8 MiB. Only a smaller copy has `shrunkFrom` on stdout, giving the original displayed width and height in pixels after cropping and rotation. `width` and `height` describe the copy.
-- Applies HEIF crop, rotation, and mirroring. Encodes the SDR image and preserves alpha with PNG.
+2. For either install, add this under `capabilities:` in `broker.yaml`
 
-Host isolation is mandatory for untrusted photos. The Wasm memory, fuel, and deadline limits can refuse a file within the input ceilings: allow memory for the file plus about 50 MB, and about 100 billion fuel for a detailed 48-megapixel photo of 66 MB. The decoder handles 8-bit and Main10 HEVC stills and excludes image sequences, AVIF, and ProRAW. HDR gain maps, ICC transforms, and EXIF-only orientation are outside the conversion contract.
+   ```yaml
+     heic:
+       constraints: {timeoutMs: 120000}
+       capabilities:
+         heic.convert: {constraints: {asset: {attach: true}}}
+   ```
 
-## Example authorization
+   and this at the top level. A tiled 48-megapixel iPhone photo needs about 100 billion fuel and
+   its own size plus 50 MB of memory. Untiled photos need much more memory. Give `rootPath` a
+   directory of its own, because **the broker empties it every time it starts**.
 
-Illustrative broker constraints; Cedar must independently allow the principal and capability:
+   ```yaml
+   assets: {rootPath: broker-assets, maxInFlightBytes: 8388608}
+   hostLimits:
+     maxTimeoutMs: 120000
+     maxMemoryBytes: 268435456
+     fuelByCapability:
+       heic.convert: 100000000000
+   ```
 
-```yaml
-capabilities:
-  heic:
-    constraints:
-      timeoutMs: 30000
-    capabilities:
-      heic.convert:
-        constraints:
-          asset:
-            attach: true
-```
+3. In `policies.cedar`, let `alice` use `heic` through `starter`.
 
-The host-wide `hostLimits.maxOutputBytes` bounds stdout; there is no per-provider `maxOutputBytes` key.
+   ```cedar
+   @id("starter-heic")
+   permit(principal == Dekopon::Principal::"alice",
+          action == Dekopon::Action::"heic.convert",
+          resource == Dekopon::Provider::"heic")
+   when { context has via && context.via == "dekopon-gatewayd"
+        && context has agent && context.agent == "starter" };
+   ```
 
-Reading a passed input requires no separate asset read grant. No HTTP/storage grants are needed. Send/remove grants are not implied by attach. Configure the broker's asset directory separately. Legacy `providerAttachments`/`chatAssetInputs` route settings are not used.
+4. In `catalog.yaml`, remove “one command:” and “no other capabilities and” from `instructions`.
+   Keep the `probe` directions and add “You can also run `heic` on a chat photo. Start with `heic --help`.”
+   To let the model see pictures, add `modalities: [image]` beside `classes` in `gatewayd.yaml`.
 
-## Build and tests
+5. Run `dekopon-brokerd check broker.yaml`, then start the broker and gateway as the starter shows.
+   Save a HEIC photo without transparency as `photo.heic` in the starter directory and ask.
 
-Use the pinned Rust toolchain and shared provider-workflows build script:
+   ```sh
+   dekopon-gatewayd fauxlack post --from alice --in dalice --file photo.heic 'Make this a JPEG and tell me what is in it.'
+   ```
 
-```sh
-cargo fmt --all --check
-cargo deny --all-features check bans licenses sources advisories
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked --package dekopon-heic-provider --lib --target wasm32-unknown-unknown -- -D warnings
-/path/to/provider-workflows/build.sh
-DEKOPON_PROVIDER_COMPONENT="$PWD/heic-provider.wasm" cargo test --locked
-```
+## What it leaves open
 
-Component ABI is wasm32-unknown-unknown with Wasm SIMD128, `dekopon:asset/asset@0.1.0` and `dekopon:stdio/streams@0.1.0` imports, and the provider 0.4 describe/invoke/run-command exports. SDK/testkit are crates.io `=0.111.0`. CI/release uses provider-workflows at its effective `main` revision.
+- The broker's sandbox and resource limits contain the decoder when it opens untrusted photos.
+  Raise the limits only as needed.
+- An HDR photo comes out in standard range, and its colour profile isn't applied. A photo that is only
+  turned by its EXIF data stays unturned.
 
-Native tests cover bounds, original PNG output, and auto JPEG output. The component tests exercise a broker-authorized 48 MP Main10 tile conversion, the same photo padded to the input limit within 512 MiB of memory, the replay of a repeated conversion and descriptor admission. Fixture provenance is in `tests/fixtures/README.md`.
+## Licence
+
+[MIT](LICENSE).
+
+Report a security hole
+[privately, in the main repository](https://github.com/dekopon-agents/dekopon/security/advisories/new),
+not in a public issue.
